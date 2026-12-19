@@ -1,0 +1,79 @@
+name: Privacy & Compliance Guard
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check disallowed files
+        run: |
+          set -euo pipefail
+          if find . -path './.git' -prune -o -name 'manifest.json' -print | grep -q .; then
+            echo "ERROR: Disallowed manifest.json detected in repository."
+            exit 1
+          fi
+
+      - name: Scan for private paths, credentials, and restricted terms
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          root = pathlib.Path(".")
+          skip_dirs = {".git"}
+          skip_files = {".github/workflows/privacy-guard.yml"}
+
+          patterns = [
+              ("local-macos-path", re.compile(r"/[U]sers/[A-Za-z0-9_.-]+/")),
+              ("local-linux-path", re.compile(r"/[h]ome/[A-Za-z0-9_.-]+/")),
+              ("private-account-id", re.compile(r"\bz[k]_[0-9]{6,}\b", re.IGNORECASE)),
+              ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
+              ("api-key-sk", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
+              ("aws-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+              ("private-key-header", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
+              ("zero-width-space", re.compile(r"\u200b")),
+              ("restricted-term-1", re.compile(r"[\u94a9][\u5b50]")),
+              ("restricted-term-2", re.compile(r"[\u4e03][\u4e03]")),
+              ("restricted-term-3", re.compile(r"[q]iqui", re.IGNORECASE)),
+              ("restricted-term-4", re.compile(r"[s]cys\.com", re.IGNORECASE)),
+              ("restricted-term-5", re.compile(r"\b[O]rca\b", re.IGNORECASE)),
+              ("restricted-term-6", re.compile(r"[\u817e][\u8baf]")),
+          ]
+
+          hits = []
+          for path in sorted(root.rglob("*")):
+              if any(part in skip_dirs for part in path.parts):
+                  continue
+              if not path.is_file():
+                  continue
+              rel = path.relative_to(root).as_posix()
+              if rel in skip_files:
+                  continue
+              try:
+                  text = path.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+              for idx, line in enumerate(text.splitlines(), 1):
+                  for label, regex in patterns:
+                      if regex.search(line):
+                          hits.append(f"{rel}:{idx} [{label}]")
+
+          if hits:
+              print("Privacy/compliance scan FAILED:")
+              for h in hits:
+                  print("  -", h)
+              sys.exit(1)
+
+          print("Privacy/compliance scan PASSED (0 hits).")
+          PY
